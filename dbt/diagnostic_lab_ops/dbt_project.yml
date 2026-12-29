@@ -9,6 +9,11 @@ clean-targets:
   - "target"
   - "dbt_packages"
 
+vars:
+  # Shared operational SLA thresholds (kept 1:1 with utils/data_loader.py & utils/metrics.py)
+  pickup_sla_minutes: 60
+  critical_tat_multiplier: 2.0
+
 seeds:
   # Builds seeds into '<your_schema_name>_raw'
   diagnostic_lab_ops:

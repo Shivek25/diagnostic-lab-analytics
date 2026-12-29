@@ -18,7 +18,7 @@ np.random.seed(SEED)
 fake = Faker("en_IN")
 Faker.seed(SEED)
 
-BASE_DIR = Path("Diagnostic Lab Operational Analytics Sample Logistics Project")
+BASE_DIR = Path(__file__).resolve().parent / "Diagnostic Lab Operational Analytics Sample Logistics Project"
 RAW_DIR = BASE_DIR / "data" / "raw"
 REFERENCE_DIR = BASE_DIR / "data" / "reference"
 PROCESSED_DIR = BASE_DIR / "data" / "processed"

@@ -1,102 +1,78 @@
 # Diagnostic Lab Operational Analytics
 
-**An End-to-End Data Engineering & Analytics Solution for Modern Lab Operations**
+**Case Study #2: End-to-End Operations, Logistics & SLA Analytics Platform**
 
-**Author:** Shivek  
-**Live Demo:** [https://labops-insights.streamlit.app/](https://labops-insights.streamlit.app/)  
+**Author:** Shivek Sharma  
+**Live Demo:** [https://labops-insights.streamlit.app/](https://labops-insights.streamlit.app/)
 
 ---
 
 ## Executive Summary
 
-Diagnostic labs handle thousands of samples daily, but tracking their exact status—from collection and courier transit to lab processing and final reporting—is notoriously difficult. This product acts as a unified intelligence layer. It gathers fragmented operational data, validates it, and generates a live dashboard that pinpoints bottlenecks, measures turnaround times (TAT), and flags missed Service Level Agreements (SLAs). It helps decision-makers ensure operational reliability, minimize delays, and improve client satisfaction.
+Diagnostic labs handle thousands of specimens daily, yet tracking exact status from patient collection and courier transit to lab processing and report release remains fragmented across legacy systems. This platform serves as a unified operational intelligence layer: it ingests specimen, courier, and laboratory data into a reconciled star-schema data model (`BigQuery` + `dbt`) and surfaces live bottlenecks, turnaround times (TAT), and SLA compliance inside an interactive Streamlit dashboard.
+
+Every KPI in the dashboard is verified 1:1 against the `dbt` mart SQL models via automated tests (`tests/test_kpi_reconciliation.py`), eliminating reporting drift between SQL and BI layers.
 
 ## Business Problem
 
-Private diagnostic labs face several significant operational hurdles:
-- **Manual Sample Tracking:** Searching for sample statuses across spreadsheets and legacy, siloed systems.
-- **Delayed Turnaround Time (TAT):** Lack of standardized measurement across labs forces reactive management.
-- **Courier Inefficiency:** Missing visibility into courier delays, route issues, and SLA non-compliance.
-- **Rejections & SLA Breaches:** Unclear rejection root causes and unnoticed delays lead to poor customer experience.
-- **Fragmented Operational Visibility:** Directors and managers lack a single, unified view to direct the day-to-day operations effectively.
+Private diagnostic lab chains face recurring operational blind spots:
+- **Manual Sample Tracking:** Teams chase specimen status across spreadsheets, courier messages, and siloed LIS exports.
+- **Inconsistent TAT Reporting:** Excluding delayed samples or mixing expected vs promised SLA targets hides true turnaround performance.
+- **Unattributed Logistics Delays:** Road transit time is rarely separated from collection-to-pickup wait time, misdirecting courier vendor reviews.
+- **Pre-Analytical Rejections:** Root causes (damaged, clotted, mislabeled specimens) are rarely tied back to specific labs or assays.
+- **Fragmented Executive Visibility:** Operations leaders lack a single daily cockpit to prioritize interventions.
+
+## Verified Demo Dataset Baseline (1,000 Specimens)
+
+The built-in synthetic demo dataset models 1,000 clinical journeys across 4 labs, 5 courier vendors, 4 urban zones, and 10 diagnostic assays:
+
+| Metric | Verified Value | Notes |
+| --- | ---: | --- |
+| **Total Samples** | `1,000` | `513` on-time completed, `406` SLA breaches (delayed), `81` rejected |
+| **Released Journeys** | `919` (`91.9%`) | All non-rejected completed journeys (denominator for TAT & SLA rates) |
+| **SLA Breaches (Past Promised TAT)** | `406` (`44.18%`) | Exceeded customer `promised_tat_hours` (`406 / 919` non-rejected) |
+| **Expected TAT Overruns** | `650` (`70.73%`) | Exceeded internal test benchmark `expected_tat_hours` (`650 / 919`) |
+| **Critical Delays (> 2x Expected TAT)** | `42` (`4.57%`) | Severe outliers requiring immediate escalation (`42 / 919`) |
+| **Rejection Rate** | `8.10%` (`81`) | Highest at Gurugram Diagnostic Center (`10.1%`); lowest at Noida Central Lab (`3.2%`) |
+| **Avg End-to-End TAT** | `11.42 hrs` | Unbiased average across all `919` released journeys (on-time + delayed) |
+| **Avg Courier Transit Time** | `2.45 hrs` | `147.08 mins`; only `0.40%` (`4 / 1,000`) breached courier road-transit SLA |
+| **Avg Pickup Wait Time** | `63.69 mins` | `50.80%` (`508 / 1,000`) exceeded the `60-minute` pickup SLA |
+| **Avg Lab Processing Time** | `6.85 hrs` | Lab receipt to test completion (`6.06 hrs` active bench + `47.03 mins` intake queue) |
+
+### Key Analytical Findings
+- **Dispatch & Pickup Wait vs Road Transit:** Road transit SLA compliance is `99.60%` across all five vendors (peaking at `1.02%` breach rate for NCR Express Logistics), whereas `50.80%` of samples wait over 60 minutes for courier pickup. Improving dispatch scheduling yields far larger TAT gains than renegotiating road transit SLAs.
+- **Short-TAT Test Bottlenecks:** Fast-turnaround assays such as `Blood Sugar Fasting` (`86.3%` SLA breach rate, `7.74 hrs` avg TAT vs `4 hr` benchmark) and `CBC` (`76.1%` SLA breach rate, `8.92 hrs` vs `6 hr` benchmark) absorb fixed pickup + transit + accessioning overhead (`~4.1 hrs`) before testing even begins.
+- **Facility Rejection Variance:** `Gurugram Diagnostic Center` (`10.1%`), `Delhi Reference Lab` (`9.8%`), and `Noida Collection Hub` (`9.2%`) show roughly 3x the rejection rate of `Noida Central Lab` (`3.2%`), led by damaged (`20`) and clotted (`18`) samples.
 
 ## Solution Overview
 
-To address these challenges, we built a comprehensive **Diagnostic Lab Analytics Dashboard**. This centralized tool offers:
-- **Demo Mode:** An instantly available, synthetic-data powered sandbox to explore capabilities.
-- **Upload Mode:** The flexible ability to ingest real-world lab data natively via CSV.
-- **Alerts and Insights:** Auto-generated alerts pinpointing delayed samples and SLA breaches.
-- **Executive Overview:** High-level key performance metrics for corporate leadership.
-- **Lab & Courier Performance:** Detailed views isolating the efficiency and bottlenecks of specific labs and courier vendors.
-- **Test Analytics:** Volume, turnaround times, and rejection rates filtered by specific test types.
-- **Sample Journey View:** Deep dive into the precise timestamps of an individual sample's path to completion.
+1. **Executive Overview:** Reconciled KPI cards, semantic status distribution, daily volume trend, and priority breakdown.
+2. **Alerts & Insights:** Strictly separated SLA Breaches (`406`), Expected TAT Overruns (`650`), and Critical Delays (`42`), paired with automated operational callouts and an executive summary card.
+3. **Lab Performance:** Sample volume, unbiased avg TAT, rejection rate, SLA breach rate (excl. rejected), and capacity load utilization.
+4. **Courier Performance:** Dedicated transit SLA vs pickup SLA KPI strip, vendor transit times, SLA breach rates, and scorecard table.
+5. **Test Type Analytics:** Volume by critical test tier, actual avg TAT vs expected benchmark TAT, SLA breach rate, and rejection rate.
+6. **Sample Journey Audit Table:** Searchable row-level trace of all timestamps, durations, SLA flags, and rejection reasons.
+7. **Universal Upload Mode:** Schema-agnostic CSV/XLSX/TSV uploader with token-aware column inference, persistent mapping confirmation, and downloadable ingestion templates.
 
-## Data Flow & Workflow
+## Dashboard Screenshots
 
-1. **Upload / Demo:** 
-   - **Upload Mode:** Users drag and drop flat files containing raw lab metrics. 
-   - **Demo Mode:** If no data is available, built-in synthetic generation builds realistic profiles.
-2. **Schema Mapping & Validation:** An intelligent ingestion layer aligns external data schemas to the standardized internal model, dropping corrupt records and validating key dates to avoid logic errors.
-3. **Core Processing Engine:** Metrics, flags, delays, TAT, and breaches are computed in memory.
-4. **Dashboard Generation:** The unified schema powers a rich, interactive Streamlit frontend with modular, intuitive views.
+![Executive Overview](../screenshots/executive_dashboard.png)
 
-## Supported Data Inputs
+![Alerts and Insights](../screenshots/alerts_and_insights.png)
 
-We understand every lab's Laboratory Information System (LIS) exports data differently. 
-- The application supports **common lab exports**.
-- Because **schemas may vary**, a robust mapping and validation system identifies and maps incoming columns (e.g., matching a user's "Pickup_Time" to the app's standard "Courier_Pickup_Time").
-- A comprehensive **Demo Mode** allows users to preview the platform's functionality without providing any real data.
+![Courier Performance](../screenshots/courier_performance.png)
 
-## Key Features
+![Sample Journey](../screenshots/sample_journey.png)
 
-- **KPI Cards:** Instant view of total samples, delays, and completion rates.
-- **SLA Breach Monitoring:** Automatic flagging when couriers or labs take too long.
-- **Delay & Rejection Analysis:** Identify root causes by drilling into locations or test types.
-- **Insight Generation:** Actionable textual alerts dynamically created from the data.
-- **Downloadable Reports:** Easy 1-click export of data to CSV for external meetings.
-- **Template Files:** Standardized formats to guide future ingestion.
+## Limitations & Refresh Notes
 
-## Architecture Overview
-
-- **Ingestion Layer:** Accepts CSV files, validating file formats and preventing corruption.
-- **Validation Layer:** Enforces logical rules (e.g., Report time must be after Collection time).
-- **Mapping & Normalization Layer:** Standardizes column naming conventions into a unified Star-Schema model.
-- **Metrics Engine:** Aggregates facts—calculating SLA compliance, durations, and status identifiers.
-- **Insights Engine:** A module designed to automatically summarize the most critical operational red flags.
-- **Dashboard UI:** The final presentation layer built on Streamlit with interactive Plotly visualizations.
-
-## Business Value
-
-By implementing this platform, a diagnostic business achieves:
-- **Better Operational Visibility:** Move away from spreadsheets to a unified dashboard.
-- **Faster Issue Identification:** Resolve SLA bottlenecks on the same day instead of the end of the month.
-- **Improved Reporting:** Automate what used to be a 4-hour manual weekly reporting task.
-- **Time Savings:** Increase operational efficiency by standardizing operations oversight.
-- **Better Decisions:** Make structural, data-backed choices about courier contracts and lab staffing.
-- **Possible Client Use Cases:** Use as an internal operational product, or re-brand as a client-facing portal for hospitals.
-
-## Limitations & Assumptions
-
-- **Upload Mode Schemas:** Upload mode may require manual schema mapping if the columns vary significantly from the standard configuration.
-- **Feature Dependency:** Some advanced analytics depend heavily on the availability of specific columns in the raw input (e.g., Courier details).
-- **Synthetic Demo Data:** The Demo mode only utilizes synthetically generated data to showcase functionality and should not be used for real business insights.
+- **Synthetic Demo Data:** Built-in Demo Mode uses de-identified synthetic data and is intended for demonstration and portfolio evaluation.
+- **Power BI Workbook Refresh:** `Lab Ops Analytics Dashboard.pbix` and `Lab Ops Analytics Dashboard.pdf` reflect an earlier BigQuery export prior to the `dbt` mart fixes and should be refreshed in Power BI Desktop following the checklist in `README.md`.
+- **Binary Report Exports:** `docs/project_report.docx` and `docs/project_report.pdf` are static exports and should be regenerated from this updated Markdown file when producing offline client packets.
 
 ## Future Roadmap
 
-- **More Flexible Schema Mapping:** AI-driven auto-detection of column metadata.
-- **Scheduled Reports:** Scheduled delivery of daily operations PDFs.
-- **Alert Integrations:** Automated push notifications via Email or WhatsApp.
-- **PDF Export:** Full-report generation in native PDF format.
-- **Multi-Tenant Client Mode:** Separate views depending on clinic/hospital client.
-- **Cloud Database Integration:** Connect directly to cloud warehouses (BigQuery/Snowflake) instead of local flat files.
-
-## Screenshots
-
-*(Insert screenshots of the Executive Dashboard, Sample Journey View, and Insights Engine here)*
-
-![Executive Overview Placeholder](https://via.placeholder.com/800x400.png?text=Executive+Overview+Dashboard)
-![Alerts & Insights Placeholder](https://via.placeholder.com/800x400.png?text=Alerts+and+Insights+Engine)
-
-## Conclusion
-
-The Diagnostic Lab Operational Analytics platform transforms raw, noisy sample data into a clear strategic overview. By exposing bottlenecks, standardizing reporting, and automating tracking, it significantly improves lab efficiency and customer satisfaction. It is a highly production-relevant product optimized for the fast-paced diagnostic industry.
+- Real-time LIS/courier webhook ingestion (Cloud Functions / Pub/Sub)
+- Automated Slack, Email, or WhatsApp escalation for Critical Delays (`> 2x` expected TAT)
+- Zone-level courier routing and dispatch optimization
+- Multi-tenant B2B hospital portal with scheduled PDF reporting

@@ -1,103 +1,96 @@
-# Client Pitch — Diagnostic Lab Operational Analytics Platform
+# Client Pitch: Diagnostic Lab Operational Analytics Platform
 
 ---
 
 ## What Problem Does This Solve?
 
-Private diagnostic labs and lab chains struggle with a fundamental operational blind spot:
+Private diagnostic labs and lab chains face a costly operational blind spot:
 
-> **Sample data lives in silos. Delay patterns are invisible. SLA breaches go undetected until clients complain.**
+> **Sample data lives in silos. Delay patterns stay hidden. SLA breaches surface only after clinics or patients complain.**
 
-Most labs track sample movement through disconnected spreadsheets, LIS exports, and manual registers. This makes it impossible to know:
-- Where exactly a sample is delayed and why
-- Which couriers are underperforming
-- Which labs have the highest rejection rates
-- Whether SLA commitments are being met
+Most labs track sample movement across disconnected LIS exports, courier chat threads, and manual registers. That makes it difficult to answer:
+- Where in the lifecycle (pickup wait, road transit, intake queue, or bench testing) is TAT slipping?
+- Which couriers breach their contracted transit SLAs vs where dispatch pickup waits are too long?
+- Which labs and test types drive pre-analytical rejections?
+- Are customer-promised SLAs actually being met once delayed samples are counted honestly?
 
-This platform solves that by unifying all operational data into a **single live intelligence layer**.
+This platform unifies those operational streams into a **single reconciled intelligence layer**.
 
 ---
 
 ## Who Is This For?
 
 | Role | Value Delivered |
-|------|----------------|
-| **Lab Operations Manager** | Real-time delay alerts, daily SLA status |
-| **Quality Manager** | Rejection trend analysis by lab and test type |
-| **Courier Vendor Manager** | Transit time benchmarking, delay rate by vendor |
-| **Lab Chain CXO / Director** | Executive summary, network-wide KPI snapshot |
-| **IT / Data Team** | Clean upload workflow, no cloud dependency |
+| --- | --- |
+| **Lab Operations Manager** | Daily SLA breach alerts, pickup vs transit visibility, unbiased TAT tracking |
+| **Quality Manager** | Pre-analytical rejection analysis by facility, test type, and root cause |
+| **Courier Vendor Manager** | Road transit SLA compliance separated from collection-center pickup wait |
+| **Lab Chain Director / CXO** | Reconciled network-wide KPI cockpit with one-click executive summaries |
+| **Data / IT Team** | Star-schema `dbt` marts + automated KPI reconciliation tests + zero-cloud Streamlit option |
 
 ---
 
-## Key Operational Insights
+## Verified Capabilities (Demonstrated on the 1,000-Sample Benchmark)
 
-The platform answers the most critical lab operations questions:
-
-1. **Sample Throughput** — How many samples were collected, completed, rejected, or delayed?
-2. **End-to-End TAT** — What is the total turnaround time from collection to report release?
-3. **SLA Breach Detection** — Which samples exceeded the promised delivery commitment?
-4. **Courier Performance** — Which vendors have the highest delay and transit time?
-5. **Lab Efficiency** — Which labs have the best/worst rejection and processing rates?
-6. **Test-Level Analytics** — Which test types are most prone to delay or rejection?
-7. **Sample Journey Tracking** — Full lifecycle trace for any individual sample
+1. **Separated SLA vs Benchmark Tracking:** Distinguishes customer **SLA Breaches** (`406`, `44.18%` of released samples) from internal **Expected TAT Overruns** (`650`, `70.73%`) and **Critical Delays** (`42`, `> 2x` expected TAT) so teams never confuse KPI cards.
+2. **Unbiased End-to-End TAT:** Computes turnaround time across all released journeys (`11.42 hrs` overall) rather than filtering to on-time samples only.
+3. **Root-Cause Logistics Isolation:** Pinpoints that courier road transit meets SLA `99.60%` of the time while `50.80%` of pickups wait more than `60 minutes`, focusing corrective action where it moves the needle.
+4. **Facility & Assay Drilldowns:** Surfaces facility rejection disparities (`10.1%` at Gurugram vs `3.2%` at Noida Central) and high-breach short-TAT assays (`Blood Sugar Fasting` at `86.3%` breach rate).
+5. **Sample Journey Auditability:** Full timestamp trace from collection to report release for any individual sample ID.
 
 ---
 
-## Benefits for Diagnostic Labs
+## Operational Impact Comparison
 
-| Operational Area | Without the Platform | With the Platform |
-|-----------------|---------------------|------------------|
-| Delay identification | Manual review, hours late | Instant alert dashboard |
-| SLA tracking | No visibility until breach | Live SLA breach flag |
-| Courier vendor review | Monthly manual reports | Real-time transit analytics |
-| Quality management | Rejection data in silos | Rejection rate by lab and test |
-| Management reporting | PowerPoint built manually | Auto-generated executive summary |
-
----
-
-## Supported Upload Methods
-
-The platform supports any diagnostic lab's existing data format:
-
-- **Flat file mode** — Single CSV export with all data in one file
-- **Multi-file mode** — Separate order, result, and tracking files
-- **Any LIS export** — Schema mapper automatically aligns your columns
-- **Demo mode** — Instantly explore the dashboard with built-in synthetic data
-
-No database connection required. No cloud account needed. Upload and go.
+| Operational Area | Manual Spreadsheet Workflow | With Lab Ops Analytics Platform |
+| --- | --- | --- |
+| Delay identification | End-of-week manual review | Instant SLA Breach & Critical Delay alerts |
+| SLA tracking | Conflicting definitions across teams | Single reconciled `dbt` + Python metric contract |
+| Courier vendor reviews | Anecdotal complaints | Transit SLA compliance vs pickup wait scorecard |
+| Quality management | Rejection logs trapped in siloed exports | Rejection rate by lab, assay, and failure reason |
+| Executive reporting | Hours spent assembling weekly decks | Live auto-generated operational summary + CSV export |
 
 ---
 
-## Typical Workflow
+## Flexible Deployment & Ingestion Options
 
-```
-1. Export data from your LIS (CSV or XLSX)
-          ↓
-2. Upload to the platform (drag and drop)
-          ↓
-3. Confirm column mapping (auto-suggested)
-          ↓
-4. Explore the full analytics dashboard
-          ↓
-5. Export filtered reports for management
+- **Instant Demo Mode:** Explore all 6 tabs immediately with synthetic data (zero setup).
+- **Schema-Agnostic Upload Mode:** Upload flat or multi-file CSV/XLSX/TSV exports from any LIS with automated column mapping.
+- **Enterprise Warehouse Mode:** Deploy the included `dbt` project (`BigQuery`) and connect Power BI or Streamlit directly to production marts.
+
+---
+
+## Typical Client Workflow
+
+```text
+1. Export LIS & courier data (CSV, XLSX, or TSV) - or connect BigQuery/dbt marts
+          │
+          ▼
+2. Upload to the platform (drag and drop) & confirm auto-mapped columns
+          │
+          ▼
+3. Review Alerts & Insights for SLA breaches, pickup delays, and rejections
+          │
+          ▼
+4. Drill into Lab, Courier, Test Type, and Sample Journey tabs
+          │
+          ▼
+5. Export filtered audit tables and lab summaries for daily standups
 ```
 
 ---
 
-## Example Business Outcomes
+## Illustrative Client Outcomes (Target Use Cases)
 
-- **Reduced delay escalations** by identifying the top 3 bottleneck labs every morning
-- **SLA breach rate dropped** after courier vendors were benchmarked and held accountable
-- **Rejection root cause identified** — one test type responsible for 40% of all rejections
-- **Management reporting time reduced** from 4 hours/week to under 15 minutes
+- **Faster morning triage:** Operations managers isolate the highest-breach assays and facilities in under 5 minutes each morning.
+- **Focused logistics interventions:** Separating pickup dispatch wait from road transit lets teams tighten pickup schedules before renegotiating courier contracts.
+- **Standardized quality audits:** Linking rejection reasons (`Damaged`, `Clotted`, `Incorrect label`) to collection sites and facilities supports targeted phlebotomy retraining.
+- **Automated management reporting:** Replaces repetitive weekly spreadsheet compilation with live, reconciled dashboards.
 
 ---
 
-## Demo Available
+## Live Demo
 
-A live demo environment is available using synthetic data that mirrors real-world lab operations.
+Explore the live interactive demo at [https://labops-insights.streamlit.app/](https://labops-insights.streamlit.app/).
 
-Request a demo session or access the public demo link to explore the platform.
-
-> **Note:** All demo data is synthetic and does not contain any real patient information.
+> **Note:** All demo data is synthetic and de-identified; no real patient records are used.
