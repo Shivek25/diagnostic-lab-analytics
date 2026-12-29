@@ -1,167 +1,117 @@
-# Architecture — Diagnostic Lab Operational Analytics Platform
+# Architecture: Diagnostic Lab Operational Analytics Platform
 
 ---
 
 ## Overview
 
-The platform is a six-layer data stack: ingestion → schema mapping → normalization → metrics engine → insights engine → dashboard layer.
+The platform implements a dual-layer analytics architecture with a **single-source-of-truth KPI contract** enforced by automated reconciliation tests (`tests/test_kpi_reconciliation.py`):
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                        Data Sources                                  │
-│   [LIS CSV Export]  [Manual Spreadsheet]  [Synthetic Demo Data]     │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                     Ingestion Layer                                   │
-│   Upload Mode: Streamlit file_uploader (CSV / XLSX / TSV)            │
-│   Demo Mode: CSV files read from local data/ directory               │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                   Schema Mapping Layer                                │
-│   utils/schema_mapper.py                                             │
-│   • CANONICAL_SCHEMA defines 25+ supported field names               │
-│   • infer_mapping() fuzzy-matches user columns to canonical fields   │
-│   • normalize_dataframe() renames and coerces columns                │
-│   • merge_normalized_dfs() joins multiple files on sample_id         │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                   Normalization Layer                                  │
-│   utils/data_loader.py                                               │
-│   • build_sample_journey() merges raw + dimension tables             │
-│   • Computes courier_transit_hours, lab_processing_hours, total_tat  │
-│   • Sets sla_breach flag (total_tat > promised_tat)                  │
-│   • Unified sample_status column (Completed / Rejected / Delayed)    │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                     Metrics Engine                                    │
-│   utils/metrics.py                                                   │
-│   • total_samples(), completed_samples(), rejected_samples()         │
-│   • avg_tat_hours(), sla_breach_rate(), daily_volume()               │
-│   • lab_summary(), courier_summary(), test_type_summary()            │
-│   • get_delayed_samples_df(), get_sla_breaches_df()                  │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                     Insights Engine                                   │
-│   utils/insights.py                                                  │
-│   • generate_insights() — auto-text highlights from the data         │
-│   • generate_executive_summary() — plain-English management snapshot │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                      Dashboard Layer                                  │
-│   app.py (Streamlit)                                                 │
-│   • 6 tabs: Alerts, Overview, Lab, Courier, Test Type, Sample Journey│
-│   • Global sidebar filters: date, city, lab, courier, test, status   │
-│   • Plotly charts, KPI cards, styled dataframes                      │
-│   • CSV export of filtered data and summary report                   │
-└─────────────────────────────────────────────────────────────────────┘
+1. **Cloud Warehouse Layer (`BigQuery` + `dbt` + `Power BI`):** Star-schema staging views (`7` models) feeding `fct_sample_journey` and `3` daily aggregate marts (`agg_lab_daily_performance`, `agg_courier_sla`, `agg_test_tat`).
+2. **Interactive Operations App (`Streamlit` + `Pandas` + `Plotly`):** Runs locally or on Streamlit Community Cloud with zero database requirement, supporting both Demo Mode and schema-agnostic LIS Upload Mode.
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                             Data Sources                                │
+│   [LIS CSV/XLSX/TSV Exports]          [Synthetic Demo Dataset (1,000)]  │
+└───────────────┬─────────────────────────────────────────┬───────────────┘
+                │                                         │
+                ▼                                         ▼
+┌───────────────────────────────┐         ┌───────────────────────────────┐
+│   Upload Mode Ingestion       │         │   Warehouse & Demo Pipeline   │
+│   utils/schema_mapper.py      │         │   BigQuery + dbt (marts/)     │
+│   • 22 canonical fields       │         │   utils/data_loader.py        │
+│   • Token-aware infer_mapping │         │   • fct_sample_journey        │
+│   • Type coercion & outer join│         │   • agg_lab_daily_performance │
+│   • enrich_journey_metrics()  │         │   • agg_courier_sla           │
+└───────────────┬───────────────┘         │   • agg_test_tat              │
+                │                         └───────────────┬───────────────┘
+                └────────────────────┬────────────────────┘
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                     Reconciled Metrics & Insights                       │
+│   utils/metrics.py  +  utils/insights.py                                │
+│   • Verified 1:1 against dbt SQL via tests/test_kpi_reconciliation.py   │
+│   • Separates SLA Breaches (406), Expected Overruns (650), Critical (42)│
+│   • Unbiased TAT across all non-rejected released journeys (11.42 hrs)  │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    Presentation & BI Layer                              │
+│   app.py (Streamlit 6-tab UI)     |     Power BI Desktop (.pbix)        │
+│   • Overview, Alerts, Lab, Courier, Test Type, Sample Journey           │
+│   • Global filters, semantic charts, CSV exports                        │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Upload Mode — How It Works
+## Single-Source-of-Truth KPI Contract (dbt <-> Python)
 
-```
-User uploads CSV/XLSX/TSV
+To prevent dual-truth drift between SQL warehouse models and Python dashboard helpers, both layers share identical threshold constants and mathematical definitions:
+
+| Rule | `dbt` Implementation (`fct_sample_journey.sql`) | Python Implementation (`utils/data_loader.py` & `utils/metrics.py`) |
+| --- | --- | --- |
+| **Duration Math** | Exact seconds via `timestamp_diff(..., second) / 3600.0` (eliminates minute-truncation drift) | Exact seconds via `(end - start).dt.total_seconds() / 3600.0` |
+| **Courier Transit** | Filtered strictly to `event_type = 'Delivered'` (never mixes `PickedUp` wait into transit) | `(delivery_time - pickup_time)` from `PickedUp` / `Delivered` events |
+| **Pickup SLA Flag** | `pickup_delay_minutes > var('pickup_sla_minutes', 60)` | `pickup_delay_minutes > PICKUP_SLA_MINUTES` (`60.0`) |
+| **Courier SLA Flag** | Joins `stg_dim_courier`; `courier_transit_hours > courier_sla_hours` | `courier_transit_hours > sla_hours` |
+| **SLA Breach Flag** | Non-rejected, released, `total_tat_hours > promised_tat_hours` | Non-rejected, released, `total_tat_hours > promised_tat_hours` |
+| **Expected Overrun** | Non-rejected, released, `total_tat_hours > expected_tat_hours` | Non-rejected, released, `total_tat_hours > expected_tat_hours` |
+| **Critical Delay** | Non-rejected, released, `total_tat_hours > 2.0 * expected_tat_hours` | Non-rejected, released, `total_tat_hours > 2.0 * expected_tat_hours` |
+| **Avg Total TAT** | `avg(total_tat_hours)` across all non-rejected released journeys (`Completed` + `Delayed`) | Mean of `total_tat_hours` across all non-rejected released journeys |
+| **SLA Breach Rate** | `safe_divide(sla_breaches, released_non_rejected)` | `sla_breaches / released_non_rejected * 100` |
+
+`tests/test_kpi_reconciliation.py` materializes all 4 `dbt` mart SQL files in memory against the repository CSVs and asserts exact row-level and aggregate parity on every test run.
+
+---
+
+## Upload Mode: Schema Mapping Pipeline
+
+```text
+User uploads CSV / XLSX / TSV
           │
           ▼
-        Read file (pandas)
+    Read file (pandas / openpyxl)
           │
           ▼
-     infer_mapping()
-     ┌────────────────────────────────────────────┐
-     │  For each user column:                      │
-     │  • Lowercase + strip whitespace             │
-     │  • Check alias dictionary (100+ aliases)    │
-     │  • Fall back to fuzzy substring match       │
-     └────────────────────────────────────────────┘
+    infer_mapping()
+    • Pass 1: Exact canonical field match
+    • Pass 2: Exact synonym match
+    • Pass 3: Token-boundary synonym match (prevents false substring collisions)
           │
           ▼
-     Schema Mapping Wizard (Streamlit UI)
-     User reviews and adjusts auto-suggestions
+    Interactive Schema Mapping Wizard (Streamlit UI)
+    User confirms or overrides mappings; persisted in st.session_state
           │
           ▼
-     normalize_dataframe()
-     • Renames columns to canonical names
-     • Type-coerces timestamps, numerics
+    normalize_dataframe() -> merge_normalized_dfs() -> enrich_journey_metrics()
+    • Coerces timestamps, numerics, booleans
+    • Outer-joins multi-file exports on sample_id
+    • Computes all durations, SLA flags, and unified sample_status
           │
           ▼
-     merge_normalized_dfs()
-     • Outer join on sample_id
-     • Deduplicates overlapping fields
-          │
-          ▼
-     Dashboard renders analytics
+    Full 6-tab Dashboard renders with active filters
 ```
 
 ---
 
-## Canonical Schema
+## Canonical Schema (22 Fields)
 
-The platform uses a canonical schema of 25+ standardised field names. All user data is normalised to this schema before analytics run.
+All uploaded and demo datasets normalize into 22 canonical fields before `enrich_journey_metrics()` computes derived durations and flags:
 
-**Core fields:**
-- `sample_id` — Unique sample identifier (required)
-- `collection_date`, `sample_collected_at` — Collection timestamps
-- `lab_name`, `lab_id` — Lab information
-- `courier_name`, `courier_id` — Courier vendor
-- `test_name`, `test_type_id` — Test type
-- `sample_status` — Completion status
-- `sla_breach` — SLA breach flag (boolean)
-- `total_tat_hours`, `promised_tat_hours` — Turnaround time fields
-- `courier_transit_hours`, `lab_processing_hours` — Duration components
-- `rejection_reason` — Rejection classification
-- `city`, `zone_id` — Geographic fields
-
----
-
-## Demo Mode — Data Flow
-
-In Demo Mode, synthetic CSV data is pre-generated and stored in:
-
-```
-Diagnostic Lab Operational Analytics Sample Logistics Project/
-└── data/
-    ├── raw/
-    │   ├── sample_manifest.csv    ← One row per sample
-    │   ├── courier_events.csv     ← PickedUp / Delivered events
-    │   └── lab_processing.csv     ← Lab receipt + test timestamps
-    └── reference/
-        ├── dim_lab.csv
-        ├── dim_courier.csv
-        ├── dim_test_type.csv
-        └── dim_zone.csv
-```
-
-`data_loader.py` merges these tables into a single `fct_sample_journey` flat table, which is then filtered and visualised by the dashboard.
-
----
-
-## Validation Layer
-
-`utils/validators.py` provides column type checks and null-safety for critical fields before the metrics engine runs. This prevents crashes on partial or malformed uploads.
+- **Identity:** `sample_id` (required), `patient_id`
+- **Operational:** `test_name`, `lab_name`, `courier_name`, `city`, `priority_flag`, `promised_tat_hours`, `expected_tat_hours`, `sla_hours`, `capacity_per_day`, `is_critical_test`, `sample_status`, `result_status`, `rejection_reason`
+- **Timestamps:** `sample_collected_at`, `pickup_time`, `delivery_time`, `lab_received_at`, `test_started_at`, `test_completed_at`, `report_released_at`
 
 ---
 
 ## Tech Stack
 
 | Layer | Technology |
-|-------|------------|
-| UI Framework | Streamlit |
-| Data Processing | Pandas, NumPy |
-| Visualisations | Plotly Express + Graph Objects |
+| --- | --- |
+| Warehouse & Modeling | Google BigQuery, dbt (`dbt_utils`, custom `column_gte_column` test) |
+| BI & Reporting | Streamlit, Plotly, Power BI Desktop |
+| Data Processing | Pandas, NumPy, OpenPyXL |
+| Automated Testing | Pytest + SQLite SQL reconciliation harness |
 | Synthetic Data | Python Faker |
-| File Formats | CSV, XLSX, TSV |
-| Deployment | Streamlit Community Cloud |
-| Version Control | GitHub |
+| Deployment | Streamlit Community Cloud, GitHub Actions |

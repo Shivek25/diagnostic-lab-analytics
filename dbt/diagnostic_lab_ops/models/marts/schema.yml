@@ -2,44 +2,93 @@ version: 2
 
 models:
   - name: agg_courier_sla
-    description: "Aggregated courier performance metrics by courier and date" 
+    description: "Aggregated courier SLA performance metrics by courier and pickup date."
     tests:
       - dbt_utils.unique_combination_of_columns:
           arguments:
             combination_of_columns:
               - courier_id
               - activity_date
-        
+
   - name: agg_lab_daily_performance
-    description: "Aggregated lab performance metrics by lab and date" 
+    description: "Aggregated lab operational performance metrics by lab and collection date."
     tests:
       - dbt_utils.unique_combination_of_columns:
           arguments:
             combination_of_columns:
               - lab_id
               - activity_date
-  
+
   - name: agg_test_tat
-    description: "Aggregated test performance metrics by test type and date" 
+    description: "Aggregated test turnaround time, rejection, and SLA breach metrics by test type and collection date."
     tests:
       - dbt_utils.unique_combination_of_columns:
           arguments:
             combination_of_columns:
               - test_type_id
               - activity_date
-  
+
   - name: fct_sample_journey
-    description: "Fact table for sample journey"
+    description: "Core sample-level operational fact table (1 row per sample_id) with durations, status, and SLA flags aligned 1:1 with the Python metrics layer."
     columns:
       - name: sample_id
-        description: "Unique identifier for the sample"
+        description: "Unique identifier for the sample."
         tests:
           - not_null
           - unique
       - name: sample_collected_at
-        description: "Timestamp when the sample was collected"
+        description: "Timestamp when the sample was collected."
         tests:
           - not_null
+      - name: sample_status
+        description: "Unified sample status: Completed (on-time), Delayed (SLA breach), Rejected, or In Progress."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Completed', 'Delayed', 'Rejected', 'In Progress']
+      - name: pickup_delay_flag
+        description: "1 if pickup wait exceeded pickup_sla_minutes (default 60 min), else 0."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+      - name: courier_delay_flag
+        description: "1 if courier transit exceeded courier sla_hours from stg_dim_courier, else 0."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+      - name: sla_breach_flag
+        description: "1 if non-rejected sample total TAT exceeded promised_tat_hours, else 0."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+      - name: expected_tat_overrun_flag
+        description: "1 if non-rejected sample total TAT exceeded test expected_tat_hours, else 0."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+      - name: critical_delay_flag
+        description: "1 if non-rejected sample total TAT exceeded 2x test expected_tat_hours, else 0."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+      - name: rejection_flag
+        description: "1 if result_status is Rejected, else 0."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
 
     tests:
       - column_gte_column:

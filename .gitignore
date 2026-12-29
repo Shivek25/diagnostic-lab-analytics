@@ -1,5 +1,6 @@
 # Python / Environment
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 *.so
@@ -22,24 +23,31 @@ share/python-wheels/
 .installed.cfg
 *.egg
 .env
+.env.*
+.venv/
 .venv
 venv/
 ENV/
 
-# Jupyter
-.ipynb_checkpoints
+# Jupyter & Local Scratch
+.ipynb_checkpoints/
+tmp_*.py
+*.bak
+graphify-out/
 
-# Logs & Temporary Files
+# Logs & Query Artifacts
+logs/
 *.log
 dbt.log
+query_log.sql
 *.json
+!.devcontainer/devcontainer.json
 
-# OS specific
+# OS Specific
 .DS_Store
 Thumbs.db
 
-# Project Specific Data (Synthetic Generated Data)
-# Do not commit generated CSVs to keep repo lightweight
+# Project Specific Generated Data (tracked CSVs remain versioned for Demo Mode)
 Diagnostic Lab Operational Analytics Sample Logistics Project/data/raw/*.csv
 Diagnostic Lab Operational Analytics Sample Logistics Project/data/reference/*.csv
 
@@ -52,7 +60,7 @@ dbt/logs/
 dbt_packages/
 target/
 
-# Testing
+# Testing & Coverage
 .pytest_cache/
 .coverage
 htmlcov/

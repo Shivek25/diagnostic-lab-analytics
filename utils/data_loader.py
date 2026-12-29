@@ -2,14 +2,15 @@
 data_loader.py
 --------------
 Loads all synthetic CSV files from the project data directory and
-merges them into a single `fct_sample_journey` dataframe used throughout
+merges them into a single `fct_sample_journey` DataFrame used throughout
 the Streamlit dashboard.
 
-Falls back to running generate_lab_data.py if the CSV files are missing.
+All duration, status, and SLA flag calculations are aligned 1:1 with
+`dbt/diagnostic_lab_ops/models/marts/fct_sample_journey.sql`.
 
 Supports two modes:
-  - Demo Mode   : get_journey_df()               — uses synthetic local CSVs
-  - Upload Mode : get_journey_df_from_uploads()  — uses user-uploaded DataFrames
+  - Demo Mode   : get_journey_df()              (uses synthetic local CSVs)
+  - Upload Mode : get_journey_df_from_uploads() (uses user-uploaded DataFrames)
 """
 
 from __future__ import annotations
@@ -18,12 +19,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 # ---------------------------------------------------------------------------
-# Path resolution — works regardless of where the user runs Streamlit from.
+# Shared SLA threshold constants (must match dbt_project.yml vars 1:1)
 # ---------------------------------------------------------------------------
-PROJECT_ROOT = Path(__file__).resolve().parent.parent  # E2E_DataEngineeringProject/
+PICKUP_SLA_MINUTES: float = 60.0
+CRITICAL_TAT_MULTIPLIER: float = 2.0
+
+# ---------------------------------------------------------------------------
+# Path resolution (works regardless of where the user runs Streamlit from)
+# ---------------------------------------------------------------------------
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_BASE = (
     PROJECT_ROOT
     / "Diagnostic Lab Operational Analytics Sample Logistics Project"
@@ -33,7 +41,6 @@ DATA_BASE = (
 RAW_DIR = DATA_BASE / "raw"
 REF_DIR = DATA_BASE / "reference"
 
-# File map
 _FILES = {
     # raw
     "sample_manifest": RAW_DIR / "sample_manifest.csv",
@@ -45,6 +52,26 @@ _FILES = {
     "dim_test_type": REF_DIR / "dim_test_type.csv",
     "dim_zone": REF_DIR / "dim_zone.csv",
 }
+
+_DATETIME_COLS = [
+    "sample_collected_at",
+    "pickup_time",
+    "delivery_time",
+    "lab_received_at",
+    "test_started_at",
+    "test_completed_at",
+    "report_released_at",
+]
+
+_NUMERIC_COLS = [
+    "promised_tat_hours",
+    "expected_tat_hours",
+    "sla_hours",
+    "capacity_per_day",
+    "cost",
+    "distance_km",
+    "transit_minutes",
+]
 
 
 def _ensure_data() -> None:
@@ -59,11 +86,11 @@ def _ensure_data() -> None:
 
     gen_script = PROJECT_ROOT / "generate_lab_data.py"
     if not gen_script.exists():
-        # Running on cloud or fresh clone without data — show a friendly error
         try:
             import streamlit as st  # noqa: PLC0415
+
             st.error(
-                "⚠️ **Demo data not found.**\n\n"
+                "**Demo data not found.**\n\n"
                 "Run `python generate_lab_data.py` locally to generate the synthetic "
                 "CSV files, then re-deploy.\n\n"
                 "Alternatively, switch to **Upload Mode** in the sidebar to use your own data."
@@ -75,7 +102,7 @@ def _ensure_data() -> None:
                 "Please run the data generator script before launching the dashboard."
             )
 
-    print(f"[data_loader] Missing files: {missing}. Running generate_lab_data.py …")
+    print(f"[data_loader] Missing files: {missing}. Running generate_lab_data.py ...")
     try:
         subprocess.run(
             [sys.executable, str(gen_script)],
@@ -85,8 +112,9 @@ def _ensure_data() -> None:
     except subprocess.CalledProcessError as exc:
         try:
             import streamlit as st  # noqa: PLC0415
+
             st.error(
-                f"⚠️ **Data generation failed** (exit code {exc.returncode}).\n\n"
+                f"**Data generation failed** (exit code {exc.returncode}).\n\n"
                 "Please run `python generate_lab_data.py` manually and restart the app."
             )
             st.stop()
@@ -107,6 +135,188 @@ def _safe_cols(df: pd.DataFrame, wanted: list[str]) -> list[str]:
     return [c for c in wanted if c in df.columns]
 
 
+def enrich_journey_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute canonical duration columns, SLA/delay flags, unified sample_status,
+    and collection_date on any sample-level journey DataFrame.
+
+    Mirrors `dbt/diagnostic_lab_ops/models/marts/fct_sample_journey.sql` 1:1.
+    Used by both Demo Mode (`build_sample_journey`) and Upload Mode
+    (`schema_mapper.merge_normalized_dfs`) so metrics never drift.
+    """
+    out = df.copy()
+    n = len(out)
+    if n == 0:
+        for col in [
+            "pickup_delay_minutes",
+            "courier_transit_minutes",
+            "courier_transit_hours",
+            "delivery_to_lab_minutes",
+            "lab_processing_minutes",
+            "lab_processing_hours",
+            "test_processing_minutes",
+            "test_processing_hours",
+            "total_tat_minutes",
+            "total_tat_hours",
+            "rejection_flag",
+            "pickup_delay_flag",
+            "courier_delay_flag",
+            "courier_delayed",
+            "sla_breach",
+            "expected_tat_overrun",
+            "critical_delay",
+            "sample_status",
+            "collection_date",
+        ]:
+            if col not in out.columns:
+                out[col] = pd.Series(dtype="object")
+        return out
+
+    # Normalize timestamps & numerics
+    out = _parse_dt(out, _DATETIME_COLS)
+    for col in _NUMERIC_COLS:
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+
+    # Identify rejected rows
+    result_status_s = (
+        out["result_status"].astype("string").str.strip()
+        if "result_status" in out.columns
+        else pd.Series(pd.NA, index=out.index, dtype="string")
+    )
+    existing_status_s = (
+        out["sample_status"].astype("string").str.strip()
+        if "sample_status" in out.columns
+        else pd.Series(pd.NA, index=out.index, dtype="string")
+    )
+    is_rejected = (result_status_s == "Rejected").fillna(False) | (
+        existing_status_s == "Rejected"
+    ).fillna(False)
+
+    # Helper to compute elapsed seconds safely
+    def _diff_seconds(end_col: str, start_col: str) -> pd.Series:
+        if end_col in out.columns and start_col in out.columns:
+            return (out[end_col] - out[start_col]).dt.total_seconds()
+        return pd.Series(np.nan, index=out.index, dtype="float64")
+
+    # ---- Durations (exact seconds-based math) ----
+    pickup_sec = _diff_seconds("pickup_time", "sample_collected_at")
+    out["pickup_delay_minutes"] = pickup_sec / 60.0
+
+    transit_sec = _diff_seconds("delivery_time", "pickup_time")
+    out["courier_transit_minutes"] = transit_sec / 60.0
+    out["courier_transit_hours"] = transit_sec / 3600.0
+    if "transit_minutes" in out.columns:
+        out["transit_minutes"] = out["courier_transit_minutes"].combine_first(
+            out["transit_minutes"]
+        )
+    else:
+        out["transit_minutes"] = out["courier_transit_minutes"]
+
+    deliv_lab_sec = _diff_seconds("lab_received_at", "delivery_time")
+    out["delivery_to_lab_minutes"] = deliv_lab_sec / 60.0
+
+    lab_proc_sec = _diff_seconds("test_completed_at", "lab_received_at").where(
+        ~is_rejected, np.nan
+    )
+    out["lab_processing_minutes"] = lab_proc_sec / 60.0
+    out["lab_processing_hours"] = lab_proc_sec / 3600.0
+
+    test_proc_sec = _diff_seconds("test_completed_at", "test_started_at").where(
+        ~is_rejected, np.nan
+    )
+    out["test_processing_minutes"] = test_proc_sec / 60.0
+    out["test_processing_hours"] = test_proc_sec / 3600.0
+
+    total_tat_sec = _diff_seconds("report_released_at", "sample_collected_at").where(
+        ~is_rejected, np.nan
+    )
+    out["total_tat_minutes"] = total_tat_sec / 60.0
+    out["total_tat_hours"] = total_tat_sec / 3600.0
+
+    # ---- Operational Flags (strictly 1:1 with fct_sample_journey.sql) ----
+    out["rejection_flag"] = is_rejected.astype(bool)
+
+    out["pickup_delay_flag"] = (
+        out["pickup_delay_minutes"].notna()
+        & (out["pickup_delay_minutes"] > PICKUP_SLA_MINUTES)
+    ).astype(bool)
+
+    if "sla_hours" in out.columns:
+        out["courier_delay_flag"] = (
+            out["courier_transit_hours"].notna()
+            & out["sla_hours"].notna()
+            & (out["courier_transit_hours"] > out["sla_hours"])
+        ).astype(bool)
+    else:
+        out["courier_delay_flag"] = False
+    # Alias kept for backward compatibility
+    out["courier_delayed"] = out["courier_delay_flag"]
+
+    if "promised_tat_hours" in out.columns:
+        out["sla_breach"] = (
+            (~is_rejected)
+            & out["total_tat_hours"].notna()
+            & out["promised_tat_hours"].notna()
+            & (out["total_tat_hours"] > out["promised_tat_hours"])
+        ).astype(bool)
+    else:
+        out["sla_breach"] = False
+
+    if "expected_tat_hours" in out.columns:
+        out["expected_tat_overrun"] = (
+            (~is_rejected)
+            & out["total_tat_hours"].notna()
+            & out["expected_tat_hours"].notna()
+            & (out["total_tat_hours"] > out["expected_tat_hours"])
+        ).astype(bool)
+        out["critical_delay"] = (
+            (~is_rejected)
+            & out["total_tat_hours"].notna()
+            & out["expected_tat_hours"].notna()
+            & (
+                out["total_tat_hours"]
+                > (CRITICAL_TAT_MULTIPLIER * out["expected_tat_hours"])
+            )
+        ).astype(bool)
+    else:
+        out["expected_tat_overrun"] = False
+        out["critical_delay"] = False
+
+    # ---- Unified sample_status (1:1 with fct_sample_journey.sql) ----
+    has_release = (
+        out["report_released_at"].notna()
+        if "report_released_at" in out.columns
+        else pd.Series(False, index=out.index)
+    )
+    has_any_source_status = (
+        result_status_s.notna().any()
+        or has_release.any()
+        or out["sla_breach"].any()
+    )
+
+    if has_any_source_status or existing_status_s.isna().all():
+        is_delayed = (
+            (~is_rejected)
+            & ((result_status_s == "Delayed").fillna(False) | out["sla_breach"])
+        )
+        out["sample_status"] = np.select(
+            [is_rejected, is_delayed, has_release],
+            ["Rejected", "Delayed", "Completed"],
+            default="In Progress",
+        )
+    else:
+        out["sample_status"] = existing_status_s.fillna("In Progress").astype(str)
+
+    # ---- Collection date for daily time series ----
+    if "sample_collected_at" in out.columns and out["sample_collected_at"].notna().any():
+        out["collection_date"] = out["sample_collected_at"].dt.date
+    elif "collection_date" not in out.columns:
+        out["collection_date"] = None
+
+    return out
+
+
 def load_raw_tables() -> dict[str, pd.DataFrame]:
     """
     Load all raw and reference CSV files.
@@ -121,7 +331,6 @@ def load_raw_tables() -> dict[str, pd.DataFrame]:
     for key, path in _FILES.items():
         tables[key] = pd.read_csv(path)
 
-    # Parse datetime columns
     tables["sample_manifest"] = _parse_dt(
         tables["sample_manifest"], ["sample_collected_at"]
     )
@@ -141,8 +350,8 @@ def load_raw_tables() -> dict[str, pd.DataFrame]:
 def build_sample_journey(tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """
     Merge raw tables into one flat fact table that mirrors the dbt
-    `fct_sample_journey` model.  Includes all timestamps and computed
-    duration columns.
+    `fct_sample_journey` model 1:1. Includes all timestamps, durations,
+    and operational SLA flags.
 
     Returns
     -------
@@ -151,26 +360,26 @@ def build_sample_journey(tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """
     sm = tables["sample_manifest"].copy()
     lp = tables["lab_processing"].copy()
-
-    # ---- Courier events: split PickedUp vs Delivered ----
     ce = tables["courier_events"].copy()
+
+    # ---- Courier events: split PickedUp vs Delivered (min timestamps, Delivered metrics only) ----
     pickup = (
         ce[ce["event_type"] == "PickedUp"]
         .groupby("sample_id", as_index=False)
         .agg(
-            pickup_time=("event_time", "first"),
+            pickup_time=("event_time", "min"),
             courier_id=("courier_id", "first"),
         )
     )
 
     delivery_agg: dict = {
-        "delivery_time": ("event_time", "first"),
+        "delivery_time": ("event_time", "min"),
         "courier_delivery_status": ("status", "first"),
     }
     if "transit_minutes" in ce.columns:
-        delivery_agg["transit_minutes"] = ("transit_minutes", "first")
+        delivery_agg["transit_minutes"] = ("transit_minutes", "max")
     if "distance_km" in ce.columns:
-        delivery_agg["distance_km"] = ("distance_km", "first")
+        delivery_agg["distance_km"] = ("distance_km", "max")
 
     delivery = (
         ce[ce["event_type"] == "Delivered"]
@@ -178,11 +387,17 @@ def build_sample_journey(tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
         .agg(**delivery_agg)
     )
 
-    # ---- Join: sample + courier + lab processing ----
+    # ---- Join: sample + courier + lab processing (1:1 with fct_sample_journey.sql) ----
+    lp_dedup = lp.drop_duplicates(subset=["sample_id"], keep="first")
+    if "lab_id" in lp_dedup.columns and "lab_id" in sm.columns:
+        lp_join = lp_dedup.drop(columns=["lab_id"])
+    else:
+        lp_join = lp_dedup
+
     df = (
         sm.merge(pickup, on="sample_id", how="left")
         .merge(delivery, on="sample_id", how="left")
-        .merge(lp, on=["sample_id", "lab_id"], how="left")
+        .merge(lp_join, on="sample_id", how="left")
     )
 
     # ---- Dimension enrichment ----
@@ -216,53 +431,24 @@ def build_sample_journey(tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
         dim_zone = tables["dim_zone"][_safe_cols(tables["dim_zone"], dim_zone_want)]
         df = df.merge(dim_zone, on="zone_id", how="left", suffixes=("", "_zone"))
 
-    # ---- Computed duration columns (hours) ----
-    df["courier_transit_hours"] = (
-        (df["delivery_time"] - df["pickup_time"]).dt.total_seconds() / 3600
-    )
-    df["lab_processing_hours"] = (
-        (df["test_completed_at"] - df["lab_received_at"]).dt.total_seconds() / 3600
-    )
-    df["total_tat_hours"] = (
-        (df["report_released_at"] - df["sample_collected_at"]).dt.total_seconds()
-        / 3600
-    )
-
-    # ---- SLA breach flag ----
-    df["sla_breach"] = df["total_tat_hours"] > df["promised_tat_hours"]
-
-    # ---- Clean up city column ambiguity ----
+    # ---- Clean up city column ambiguity (matches coalesce(ld.lab_city, m.city)) ----
     if "city_lab" in df.columns:
         df["city"] = df["city_lab"].combine_first(df["city"])
-        df.drop(columns=["city_lab"], inplace=True, errors="ignore")
+        df = df.drop(columns=["city_lab"], errors="ignore")
 
-    # ---- Unified sample status ----
-    def _unified_status(row) -> str:
-        if row.get("result_status") == "Rejected":
-            return "Rejected"
-        if row.get("result_status") == "Delayed" or row.get("sla_breach"):
-            return "Delayed"
-        if pd.notna(row.get("report_released_at")):
-            return "Completed"
-        return "In Progress"
-
-    df["sample_status"] = df.apply(_unified_status, axis=1)
-
-    # ---- date column for time series ----
-    df["collection_date"] = df["sample_collected_at"].dt.date
-
-    return df
+    # ---- Compute canonical durations, flags, and status ----
+    return enrich_journey_metrics(df)
 
 
 # ---------------------------------------------------------------------------
-# Public API — Demo Mode (cached in memory)
+# Public API: Demo Mode (cached in memory)
 # ---------------------------------------------------------------------------
 _DEMO_CACHE: pd.DataFrame | None = None
 
 
 def get_journey_df(force_reload: bool = False) -> pd.DataFrame:
     """
-    Return the merged sample journey dataframe from synthetic demo data.
+    Return the merged sample journey DataFrame from synthetic demo data.
     Caches the result in memory across Streamlit reruns.
     """
     global _DEMO_CACHE
@@ -273,10 +459,8 @@ def get_journey_df(force_reload: bool = False) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Public API — Upload Mode (always fresh; no caching)
+# Public API: Upload Mode (always fresh; no caching)
 # ---------------------------------------------------------------------------
-
-
 def get_journey_df_from_uploads(
     sample_manifest: pd.DataFrame,
     courier_events: pd.DataFrame,
@@ -288,20 +472,11 @@ def get_journey_df_from_uploads(
     """
     Build the journey DataFrame from user-uploaded CSVs.
 
-    The three core files are required.  Dimension tables are optional —
+    The three core files are required. Dimension tables are optional;
     if not provided, the function falls back to the synthetic reference
     tables already on disk.
-
-    Parameters
-    ----------
-    sample_manifest : Uploaded sample manifest DataFrame.
-    courier_events  : Uploaded courier events DataFrame.
-    lab_processing  : Uploaded lab processing DataFrame.
-    dim_lab         : Optional lab dimension table.
-    dim_courier     : Optional courier dimension table.
-    dim_test_type   : Optional test-type dimension table.
     """
-    _ensure_data()  # make sure reference dims exist on disk as fallback
+    _ensure_data()
 
     sm = _parse_dt(sample_manifest.copy(), ["sample_collected_at"])
     ce = _parse_dt(courier_events.copy(), ["event_time"])
@@ -329,7 +504,7 @@ def get_journey_df_from_uploads(
         "dim_test_type": (
             dim_test_type if dim_test_type is not None else _load_ref("dim_test_type")
         ),
-        "dim_zone": _load_ref("dim_zone"),  # always from reference
+        "dim_zone": _load_ref("dim_zone"),
     }
 
     return build_sample_journey(tables)
